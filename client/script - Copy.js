@@ -1,0 +1,874 @@
+// === THÊM KIỂM TRA AN TOÀN ===
+if (typeof window.supabase === 'undefined') {
+    console.error('❌ LỖI: Supabase chưa được khởi tạo!');
+    // Hiển thị thông báo lỗi cho người dùng
+    document.body.innerHTML = `
+        <div style="text-align: center; padding: 50px; font-family: Arial;">
+            <h1 style="color: #ff4d94;">⚠️ Lỗi Khởi Tạo</h1>
+            <p>Không thể kết nối đến hệ thống. Vui lòng:</p>
+            <ol style="text-align: left; max-width: 500px; margin: 20px auto;">
+                <li>Tải lại trang (Ctrl + R)</li>
+                <li>Kiểm tra kết nối mạng</li>
+                <li>Thử lại sau vài phút</li>
+            </ol>
+            <button onclick="location.reload()" style="background: #ff4d94; color: white; border: none; padding: 12px 24px; border-radius: 8px; cursor: pointer;">
+                Tải Lại Trang
+            </button>
+        </div>
+    `;
+    throw new Error('Supabase not initialized');
+}
+
+const supabase = window.supabase;
+
+let currentUser = null;
+let selectedMessageType = 'share';
+let selectedReceiverMethod = 'username';
+let resetMethod = 'email';
+
+async function initApp() {
+    // Check for an existing session from Supabase
+    const { data: { session }, error } = await supabase.auth.getSession();
+    
+    if (session && session.user) {
+        // Đã đăng nhập qua Supabase
+        currentUser = {
+            id: session.user.id,
+            email: session.user.email,
+            fullname: session.user.user_metadata?.fullname || '',
+            username: session.user.user_metadata?.username || '',
+            phone: session.user.user_metadata?.phone || '',
+            facebook: session.user.user_metadata?.facebook || ''
+        };
+        localStorage.setItem('heartconnect_current_user', JSON.stringify(currentUser));
+        
+        showMainContent();
+        setupTabSwitching();
+        loadProfile();
+        loadInbox();
+        updateInboxCount();
+    } else {
+        // Chưa đăng nhập
+        showAuthContent();
+    }
+}
+
+// Lắng nghe sự kiện thay đổi trạng thái Auth
+supabase.auth.onAuthStateChange(async (event, session) => {
+    console.log('Auth event:', event);
+    
+    if (event === 'PASSWORD_RECOVERY') {
+        // Khi người dùng click vào link reset từ email[citation:6]
+        showNotification('Thành công', 'Vui lòng đặt mật khẩu mới cho tài khoản của bạn.', 'success');
+        // Tự động chuyển tab sang "Hồ sơ cá nhân" để đổi mật khẩu
+        document.querySelector('.tab[data-tab="profile"]').click();
+    }
+});
+
+// Hiển thị phần đăng ký/đăng nhập
+function showAuthContent() {
+    document.getElementById('auth-container').style.display = 'flex';
+    document.getElementById('main-content').style.display = 'none';
+}
+
+// Hiển thị nội dung chính
+function showMainContent() {
+    document.getElementById('auth-container').style.display = 'none';
+    document.getElementById('main-content').style.display = 'block';
+}
+
+// Chuyển tab đăng nhập/đăng ký/quên mật khẩu
+function switchAuthTab(tab) {
+    document.querySelectorAll('.auth-tab').forEach(t => {
+        t.classList.remove('active');
+    });
+    
+    if (tab === 'login') {
+        document.querySelector('.auth-tab:nth-child(1)').classList.add('active');
+        document.getElementById('login-form').style.display = 'block';
+        document.getElementById('register-form').style.display = 'none';
+        document.getElementById('forgot-form').style.display = 'none';
+    } else if (tab === 'register') {
+        document.querySelector('.auth-tab:nth-child(2)').classList.add('active');
+        document.getElementById('login-form').style.display = 'none';
+        document.getElementById('register-form').style.display = 'block';
+        document.getElementById('forgot-form').style.display = 'none';
+    } else {
+        document.querySelector('.auth-tab:nth-child(3)').classList.add('active');
+        document.getElementById('login-form').style.display = 'none';
+        document.getElementById('register-form').style.display = 'none';
+        document.getElementById('forgot-form').style.display = 'block';
+    }
+}
+
+// Chọn phương thức khôi phục mật khẩu
+function selectResetMethod(element, method) {
+    document.querySelectorAll('.reset-option').forEach(el => {
+        el.classList.remove('selected');
+    });
+    
+    element.classList.add('selected');
+    resetMethod = method;
+    
+    const icon = document.getElementById('reset-icon');
+    const label = document.getElementById('reset-label');
+    const input = document.getElementById('reset-identifier');
+    
+    if (method === 'email') {
+        icon.className = 'fas fa-envelope';
+        label.textContent = 'Nhập email của bạn';
+        input.placeholder = 'Nhập email của bạn';
+    } else {
+        icon.className = 'fas fa-phone';
+        label.textContent = 'Nhập số điện thoại của bạn';
+        input.placeholder = 'Nhập số điện thoại của bạn';
+    }
+}
+
+async function register() {
+    const fullname = document.getElementById('register-fullname').value.trim();
+    const username = document.getElementById('register-username').value.trim();
+    const email = document.getElementById('register-email').value.trim();
+    const phone = document.getElementById('register-phone').value.trim();
+    const facebook = document.getElementById('register-facebook').value.trim();
+    const password = document.getElementById('register-password').value;
+    const confirmPassword = document.getElementById('register-confirm-password').value;
+    
+    // Validate
+    if (!fullname || !username || !email || !phone || !facebook || !password || !confirmPassword) {
+        showNotification('Lỗi', 'Vui lòng điền đầy đủ thông tin bắt buộc!', 'error');
+        return;
+    }
+    
+    if (!email.includes('@')) {
+        showNotification('Lỗi', 'Email không hợp lệ!', 'error');
+        return;
+    }
+    
+    if (!facebook.includes('facebook.com')) {
+        showNotification('Lỗi', 'Link Facebook không hợp lệ! Vui lòng nhập link Facebook đầy đủ.', 'error');
+        return;
+    }
+    
+    if (password.length < 6) {
+        showNotification('Lỗi', 'Mật khẩu phải có ít nhất 6 ký tự!', 'error');
+        return;
+    }
+    
+    if (password !== confirmPassword) {
+        showNotification('Lỗi', 'Mật khẩu xác nhận không khớp!', 'error');
+        return;
+    }
+    
+    try {
+        // 1. Sign up the user with Supabase Auth
+        const { data, error } = await supabase.auth.signUp({
+            email: email,
+            password: password,
+            options: {
+                data: { // This stores additional user info in `user_metadata`
+                    fullname: fullname,
+                    username: username,
+                    phone: phone,
+                    facebook: facebook
+                }
+            }
+        });
+
+        if (error) throw error;
+
+        // 2. Check if email confirmation is required
+        if (data.user?.identities?.length === 0) {
+            showNotification('Lỗi', 'Email này đã được đăng ký.', 'error');
+            return;
+        }
+        
+        if (data.session) {
+            // Immediate login on successful sign-up (if email confirmation is disabled in Supabase settings)
+            currentUser = {
+                id: data.user.id,
+                email: data.user.email,
+                fullname: fullname,
+                username: username,
+                phone: phone,
+                facebook: facebook
+            };
+            localStorage.setItem('heartconnect_current_user', JSON.stringify(currentUser));
+            
+            showNotification('Thành công', 'Đăng ký tài khoản thành công!', 'success');
+            showMainContent();
+            loadProfile();
+        } else {
+            // Email confirmation sent
+            showNotification('Thành công', 'Vui lòng kiểm tra email để xác nhận tài khoản!', 'success');
+        }
+        
+    } catch (error) {
+        console.error('Register error:', error);
+        showNotification('Lỗi', error.message || 'Đăng ký thất bại!', 'error');
+    }
+}
+
+async function login() {
+    const identifier = document.getElementById('login-identifier').value.trim();
+    const password = document.getElementById('login-password').value;
+    
+    if (!identifier || !password) {
+        showNotification('Lỗi', 'Vui lòng nhập thông tin đăng nhập!', 'error');
+        return;
+    }
+    
+    try {
+        // Supabase Auth uses email for password sign-in.
+        // To allow username/phone login, you would need a separate lookup table.
+        const { data, error } = await supabase.auth.signInWithPassword({
+            email: identifier, // For now, assume identifier is an email
+            password: password
+        });
+
+        if (error) throw error;
+
+        // Login successful
+        currentUser = {
+            id: data.user.id,
+            email: data.user.email,
+            fullname: data.user.user_metadata?.fullname || '',
+            username: data.user.user_metadata?.username || '',
+            phone: data.user.user_metadata?.phone || '',
+            facebook: data.user.user_metadata?.facebook || ''
+        };
+        localStorage.setItem('heartconnect_current_user', JSON.stringify(currentUser));
+        
+        showNotification('Thành công', 'Đăng nhập thành công!', 'success');
+        showMainContent();
+        loadProfile();
+        loadInbox();
+        updateInboxCount();
+        
+    } catch (error) {
+        console.error('Login error:', error);
+        showNotification('Lỗi', 'Email hoặc mật khẩu không đúng!', 'error');
+    }
+}
+
+async function resetPassword() {
+    const identifier = document.getElementById('reset-identifier').value.trim();
+    
+    if (!identifier) {
+        showNotification('Lỗi', 'Vui lòng nhập email khôi phục!', 'error');
+        return;
+    }
+    
+    try {
+        // Sử dụng Supabase's built-in password reset
+        const { error } = await supabase.auth.resetPasswordForEmail(identifier, {
+            redirectTo: 'http://localhost:5000/reset-password.html',
+        });
+        
+        if (error) throw error;
+        
+        showNotification('Thành công', 'Email khôi phục mật khẩu đã được gửi! Vui lòng kiểm tra hộp thư.', 'success');
+        
+        setTimeout(() => {
+            switchAuthTab('login');
+        }, 2000);
+    } catch (error) {
+        console.error('Reset password error:', error);
+        showNotification('Lỗi', error.message || 'Không thể gửi email khôi phục!', 'error');
+    }
+}
+
+async function logout() {
+    if (confirm('Bạn có chắc muốn đăng xuất?')) {
+        await supabase.auth.signOut();
+        currentUser = null;
+        localStorage.removeItem('heartconnect_current_user');
+        showAuthContent();
+        showNotification('Thông tin', 'Đã đăng xuất thành công!', 'info');
+    }
+}
+
+// Thiết lập chuyển tab
+function setupTabSwitching() {
+    const tabs = document.querySelectorAll('.tab[data-tab]');
+    tabs.forEach(tab => {
+        tab.addEventListener('click', function() {
+            const tabId = this.getAttribute('data-tab');
+            
+            // Cập nhật tab active
+            tabs.forEach(t => t.classList.remove('active'));
+            this.classList.add('active');
+            
+            // Hiển thị form tương ứng
+            document.querySelectorAll('.form-section').forEach(form => {
+                form.classList.remove('active');
+            });
+            document.getElementById(`${tabId}-form`).classList.add('active');
+            
+            // Nếu là tab inbox, load lại tin nhắn
+            if (tabId === 'inbox') {
+                loadInbox();
+            }
+            
+            // Nếu là tab profile, load lại thông tin
+            if (tabId === 'profile') {
+                loadProfile();
+            }
+        });
+    });
+}
+
+// Tải thông tin profile
+function loadProfile() {
+    if (currentUser) {
+        document.getElementById('profile-name').textContent = currentUser.fullname;
+        document.getElementById('profile-username').textContent = '@' + currentUser.username;
+        document.getElementById('profile-avatar').textContent = currentUser.fullname.charAt(0).toUpperCase();
+        
+        document.getElementById('profile-username-display').textContent = '@' + currentUser.username;
+        document.getElementById('profile-fullname-display').textContent = currentUser.fullname;
+        document.getElementById('profile-email-display').textContent = currentUser.email;
+        document.getElementById('profile-phone-display').textContent = currentUser.phone;
+        
+        if (currentUser.facebook) {
+            document.getElementById('profile-facebook-display').innerHTML = 
+                `<a href="${currentUser.facebook}" target="_blank" style="color: #1877f2;">${currentUser.facebook}</a>`;
+        } else {
+            document.getElementById('profile-facebook-display').textContent = 'Chưa có';
+        }
+    }
+}
+
+// Hiển thị form chỉnh sửa hồ sơ
+function showEditProfile() {
+    if (currentUser) {
+        // Điền thông tin hiện tại vào form
+        document.getElementById('edit-fullname').value = currentUser.fullname;
+        document.getElementById('edit-email').value = currentUser.email;
+        document.getElementById('edit-phone').value = currentUser.phone;
+        document.getElementById('edit-facebook').value = currentUser.facebook;
+        
+        // Ẩn phần xem, hiển thị phần chỉnh sửa
+        document.getElementById('view-profile').style.display = 'none';
+        document.getElementById('edit-profile').classList.add('active');
+    }
+}
+
+// Hủy chỉnh sửa hồ sơ
+function cancelEditProfile() {
+    document.getElementById('view-profile').style.display = 'block';
+    document.getElementById('edit-profile').classList.remove('active');
+}
+
+async function updateProfile() {
+    if (!currentUser) return;
+    
+    const fullname = document.getElementById('edit-fullname').value.trim();
+    const email = document.getElementById('edit-email').value.trim();
+    const phone = document.getElementById('edit-phone').value.trim();
+    const facebook = document.getElementById('edit-facebook').value.trim();
+    const password = document.getElementById('edit-password').value;
+    const confirmPassword = document.getElementById('edit-confirm-password').value;
+    
+    // Validate
+    if (!fullname || !email || !phone || !facebook) {
+        showNotification('Lỗi', 'Vui lòng điền đầy đủ thông tin bắt buộc!', 'error');
+        return;
+    }
+    
+    if (!email.includes('@')) {
+        showNotification('Lỗi', 'Email không hợp lệ!', 'error');
+        return;
+    }
+    
+    if (!facebook.includes('facebook.com')) {
+        showNotification('Lỗi', 'Link Facebook không hợp lệ! Vui lòng nhập link Facebook đầy đủ.', 'error');
+        return;
+    }
+    
+    // Kiểm tra mật khẩu mới nếu có
+    if (password) {
+        if (password.length < 6) {
+            showNotification('Lỗi', 'Mật khẩu mới phải có ít nhất 6 ký tự!', 'error');
+            return;
+        }
+        
+        if (password !== confirmPassword) {
+            showNotification('Lỗi', 'Mật khẩu xác nhận không khớp!', 'error');
+            return;
+        }
+    }
+    
+    try {
+        // 1. Update the user's metadata in Supabase Auth
+        const { data, error } = await supabase.auth.updateUser({
+            data: {
+                fullname: fullname,
+                phone: phone,
+                facebook: facebook
+                // Note: Supabase does not allow updating `email` via `updateUser` directly for metadata.
+                // Changing email requires a separate email change flow.
+            }
+        });
+
+        if (error) throw error;
+
+        // 2. Update the local currentUser object
+        currentUser.fullname = fullname;
+        currentUser.phone = phone;
+        currentUser.facebook = facebook;
+        localStorage.setItem('heartconnect_current_user', JSON.stringify(currentUser));
+        
+        // 3. Update the UI and show notification
+        loadProfile();
+        cancelEditProfile();
+        showNotification('Thành công', 'Đã cập nhật thông tin hồ sơ!', 'success');
+        
+    } catch (error) {
+        console.error('Update profile error:', error);
+        showNotification('Lỗi', error.message || 'Cập nhật thất bại!', 'error');
+    }
+}
+
+// Chọn loại tin nhắn
+function selectMessageType(element, type) {
+    document.querySelectorAll('.message-type').forEach(el => {
+        el.classList.remove('selected');
+    });
+    
+    element.classList.add('selected');
+    selectedMessageType = type;
+    
+    const textarea = document.getElementById('message-content');
+    const placeholders = {
+        'share': 'Viết những tâm sự, suy nghĩ của bạn...\nVí dụ: "Có những điều mình muốn chia sẻ với bạn đã lâu..."',
+        'confess': 'Viết tình cảm của bạn một cách chân thành...\nVí dụ: "Mình muốn nói rằng mình có tình cảm đặc biệt với bạn..."',
+        'reconnect': 'Viết mong muốn được quay lại...\nVí dụ: "Mình đã suy nghĩ rất nhiều và muốn chúng ta thử lại một lần nữa..."'
+    };
+    
+    textarea.placeholder = placeholders[type] || 'Viết những gì bạn muốn nói...';
+}
+
+// Chọn phương thức gửi
+function selectReceiverMethod(element, method) {
+    document.querySelectorAll('.receiver-method').forEach(el => {
+        el.classList.remove('selected');
+    });
+    
+    element.classList.add('selected');
+    selectedReceiverMethod = method;
+    
+    const input = document.getElementById('receiver-input');
+    const placeholders = {
+        'username': 'Nhập username của người nhận (ví dụ: nguyenvana)',
+        'email': 'Nhập email của người nhận (ví dụ: example@gmail.com)',
+        'phone': 'Nhập số điện thoại của người nhận (ví dụ: 0987654321)',
+        'facebook': 'Nhập link Facebook của người nhận (ví dụ: https://facebook.com/username)'
+    };
+    
+    input.placeholder = placeholders[method] || 'Nhập thông tin người nhận...';
+}
+
+// Xem trước tin nhắn
+function previewMessage() {
+    // Kiểm tra đã đăng nhập chưa
+    if (!currentUser) {
+        showNotification('Lỗi', 'Vui lòng đăng nhập trước!', 'error');
+        return;
+    }
+    
+    // Kiểm tra có Facebook không
+    if (!currentUser.facebook) {
+        showNotification('Lỗi', 'Vui lòng cập nhật link Facebook trong hồ sơ trước khi gửi tin nhắn!', 'error');
+        document.querySelector('.tab[data-tab="profile"]').click();
+        return;
+    }
+    
+    // Lấy thông tin
+    const receiver = document.getElementById('receiver-input').value.trim();
+    const title = document.getElementById('message-title').value.trim();
+    const content = document.getElementById('message-content').value.trim();
+    const anonymous = document.getElementById('anonymous').value;
+    const sendInbox = document.getElementById('send-inbox').checked;
+    const sendEmail = document.getElementById('send-email').checked;
+    const sendSms = document.getElementById('send-sms').checked;
+    
+    // Validate
+    if (!receiver) {
+        showNotification('Lỗi', 'Vui lòng nhập thông tin người nhận!', 'error');
+        return;
+    }
+    
+    if (!title || !content) {
+        showNotification('Lỗi', 'Vui lòng nhập tiêu đề và nội dung tin nhắn!', 'error');
+        return;
+    }
+    
+    if (!sendInbox && !sendEmail && !sendSms) {
+        showNotification('Lỗi', 'Vui lòng chọn ít nhất một kênh gửi!', 'error');
+        return;
+    }
+    
+    // Xác định tên loại tin nhắn
+    const typeNames = {
+        'share': 'Lời tâm sự',
+        'confess': 'Bày tỏ tình cảm',
+        'reconnect': 'Muốn quay lại'
+    };
+    
+    const typeName = typeNames[selectedMessageType] || 'Tin nhắn';
+    
+    // Xác định phương thức gửi
+    const methodNames = {
+        'username': 'Username',
+        'email': 'Email',
+        'phone': 'Số điện thoại',
+        'facebook': 'Facebook'
+    };
+    
+    const methodName = methodNames[selectedReceiverMethod] || 'Không xác định';
+    
+    // Xác định kênh gửi
+    const channels = [];
+    if (sendInbox) channels.push('Hộp thư website');
+    if (sendEmail) channels.push('Email');
+    if (sendSms) channels.push('SMS');
+    const channelsText = channels.join(', ');
+    
+    // Xác định người gửi
+    const senderName = anonymous === 'yes' ? 'Ẩn danh' : currentUser.fullname;
+    
+    // Tạo nội dung preview
+    const previewHTML = `
+        <div class="preview-meta">
+            <div class="preview-item">
+                <i class="fas fa-user"></i>
+                <strong>Người gửi:</strong> ${senderName}
+            </div>
+            <div class="preview-item">
+                <i class="fas fa-user-check"></i>
+                <strong>Gửi đến:</strong> ${receiver} (qua ${methodName})
+            </div>
+            <div class="preview-item">
+                <i class="fas fa-heart"></i>
+                <strong>Loại tin nhắn:</strong> ${typeName}
+            </div>
+            <div class="preview-item">
+                <i class="fas fa-paper-plane"></i>
+                <strong>Gửi qua:</strong> ${channelsText}
+            </div>
+        </div>
+        
+        <div class="preview-subject">${title || '[Chưa có tiêu đề]'}</div>
+        
+        <div class="preview-body">${content || '[Chưa có nội dung]'}</div>
+        
+        <div class="preview-footer">
+            <div>
+                <i class="fab fa-facebook"></i>
+                Link Facebook của bạn sẽ được tự động thêm vào tin nhắn
+            </div>
+            <div>
+                <i class="fas fa-clock"></i>
+                ${new Date().toLocaleString('vi-VN')}
+            </div>
+        </div>
+    `;
+    
+    // Hiển thị preview
+    document.getElementById('preview-content').innerHTML = previewHTML;
+    document.getElementById('preview-section').style.display = 'block';
+    document.getElementById('send-button').style.display = 'none';
+    
+    // Cuộn đến phần preview
+    document.getElementById('preview-section').scrollIntoView({ behavior: 'smooth' });
+}
+
+// Đóng preview
+function closePreview() {
+    document.getElementById('preview-section').style.display = 'none';
+    document.getElementById('send-button').style.display = 'block';
+}
+
+// Gửi tin nhắn
+function sendMessage() {
+    // Kiểm tra đã đăng nhập chưa
+    if (!currentUser) {
+        showNotification('Lỗi', 'Vui lòng đăng nhập trước!', 'error');
+        return;
+    }
+    
+    // Kiểm tra có Facebook không
+    if (!currentUser.facebook) {
+        showNotification('Lỗi', 'Vui lòng cập nhật link Facebook trong hồ sơ trước khi gửi tin nhắn!', 'error');
+        document.querySelector('.tab[data-tab="profile"]').click();
+        return;
+    }
+    
+    // Lấy thông tin
+    const receiver = document.getElementById('receiver-input').value.trim();
+    const title = document.getElementById('message-title').value.trim();
+    const content = document.getElementById('message-content').value.trim();
+    const anonymous = document.getElementById('anonymous').value;
+    const sendInbox = document.getElementById('send-inbox').checked;
+    const sendEmail = document.getElementById('send-email').checked;
+    const sendSms = document.getElementById('send-sms').checked;
+    
+    // Validate
+    if (!receiver) {
+        showNotification('Lỗi', 'Vui lòng nhập thông tin người nhận!', 'error');
+        return;
+    }
+    
+    if (!title || !content) {
+        showNotification('Lỗi', 'Vui lòng nhập tiêu đề và nội dung tin nhắn!', 'error');
+        return;
+    }
+    
+    if (!sendInbox && !sendEmail && !sendSms) {
+        showNotification('Lỗi', 'Vui lòng chọn ít nhất một kênh gửi!', 'error');
+        return;
+    }
+    
+    // Thêm link Facebook vào nội dung
+    const finalContent = content + `\n\n---\n📱 Kết nối với mình trên Facebook: ${currentUser.facebook}`;
+    
+    // Tạo tin nhắn
+    const message = {
+        id: Date.now(),
+        sender: {
+            fullname: anonymous === 'yes' ? 'Ẩn danh' : currentUser.fullname,
+            username: anonymous === 'yes' ? 'anonymous' : currentUser.username,
+            email: currentUser.email,
+            phone: currentUser.phone,
+            facebook: currentUser.facebook
+        },
+        receiver: {
+            method: selectedReceiverMethod,
+            value: receiver
+        },
+        message: {
+            type: selectedMessageType,
+            title: title,
+            content: finalContent,
+            hasFacebookLink: true
+        },
+        channels: {
+            inbox: sendInbox,
+            email: sendEmail,
+            sms: sendSms
+        },
+        timestamp: new Date().toLocaleString('vi-VN'),
+        status: 'sent',
+        read: false
+    };
+    
+    // Lưu tin nhắn đã gửi
+    sentMessages.push(message);
+    localStorage.setItem('heartconnect_sent', JSON.stringify(sentMessages));
+    
+    // Giả lập gửi tin nhắn đến người nhận
+    simulateMessageDelivery(message);
+    
+    // Reset form
+    document.getElementById('receiver-input').value = '';
+    document.getElementById('message-title').value = '';
+    document.getElementById('message-content').value = '';
+    
+    // Đóng preview
+    closePreview();
+    
+    showNotification('Thành công', 'Đã gửi tin nhắn thành công!', 'success');
+}
+
+// Giả lập gửi tin nhắn đến người nhận
+function simulateMessageDelivery(message) {
+    // Tìm user nhận (giả lập)
+    let receiverUser;
+    if (selectedReceiverMethod === 'username') {
+        receiverUser = users.find(u => u.username === message.receiver.value);
+    } else if (selectedReceiverMethod === 'email') {
+        receiverUser = users.find(u => u.email === message.receiver.value);
+    } else if (selectedReceiverMethod === 'phone') {
+        receiverUser = users.find(u => u.phone === message.receiver.value);
+    } else if (selectedReceiverMethod === 'facebook') {
+        receiverUser = users.find(u => u.facebook.includes(message.receiver.value));
+    }
+    
+    if (receiverUser) {
+        // Tạo tin nhắn trong hộp thư đến của người nhận
+        const receivedMessage = {
+            id: Date.now() + 1,
+            sender: {
+                fullname: message.sender.fullname,
+                username: message.sender.username,
+                email: message.sender.email,
+                phone: message.sender.phone,
+                facebook: message.sender.facebook
+            },
+            receiver: {
+                method: 'username',
+                value: receiverUser.username
+            },
+            message: {
+                type: message.message.type,
+                title: message.message.title,
+                content: message.message.content,
+                hasFacebookLink: true
+            },
+            timestamp: new Date().toLocaleString('vi-VN'),
+            read: false
+        };
+        
+        // Thêm vào hộp thư đến (giả lập)
+        console.log('Tin nhắn đã gửi đến:', receiverUser.fullname);
+    }
+    
+    // Log thông tin gửi
+    console.log('Tin nhắn đã gửi:', {
+        receiver: message.receiver,
+        channels: message.channels,
+        hasFacebookLink: true
+    });
+}
+
+async function loadInbox() {
+    const container = document.getElementById('inbox-container');
+    
+    if (!currentUser) {
+        container.innerHTML = `
+            <div class="empty-state">
+                <div class="empty-icon">
+                    <i class="fas fa-envelope-open"></i>
+                </div>
+                <h3>Vui lòng đăng nhập</h3>
+                <p>Đăng nhập để xem tin nhắn của bạn.</p>
+            </div>
+        `;
+        return;
+    }
+    
+    try {
+        // Lấy session token từ Supabase
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session) throw new Error('Chưa đăng nhập');
+        
+        const response = await fetch(`http://localhost:5000/api/messages/inbox`, {
+            method: 'GET',
+            headers: {
+                'Authorization': `Bearer ${session.access_token}`
+            }
+        });
+        
+        const data = await response.json();
+        
+        if (data.success) {
+            if (data.messages && data.messages.length > 0) {
+                // Hiển thị tin nhắn
+                let messagesHTML = '';
+                data.messages.forEach(msg => {
+                    const messageType = {
+                        'share': 'Lời tâm sự',
+                        'confess': 'Bày tỏ tình cảm',
+                        'reconnect': 'Muốn quay lại'
+                    }[msg.messageType] || 'Tin nhắn';
+                    
+                    messagesHTML += `
+                        <div class="message-item">
+                            <div class="message-header">
+                                <div class="message-sender">
+                                    <i class="fas fa-user"></i>
+                                    ${msg.sender.fullname}
+                                </div>
+                                <div class="message-time">
+                                    <i class="fas fa-clock"></i>
+                                    ${new Date(msg.createdAt).toLocaleString('vi-VN')}
+                                </div>
+                            </div>
+                            <div class="message-type-badge">${messageType}</div>
+                            <div class="message-title">${msg.title}</div>
+                            <div class="message-content">${msg.content}</div>
+                        </div>
+                    `;
+                });
+                
+                container.innerHTML = messagesHTML;
+                updateInboxCount(data.messages.length);
+            } else {
+                container.innerHTML = `
+                    <div class="empty-state">
+                        <div class="empty-icon">
+                            <i class="fas fa-envelope-open"></i>
+                        </div>
+                        <h3>Hộp thư trống</h3>
+                        <p>Bạn chưa có tin nhắn nào. Khi ai đó gửi tin nhắn cho bạn, nó sẽ xuất hiện ở đây.</p>
+                    </div>
+                `;
+                updateInboxCount(0);
+            }
+        } else {
+            container.innerHTML = `
+                <div class="empty-state">
+                    <div class="empty-icon">
+                        <i class="fas fa-exclamation-triangle"></i>
+                    </div>
+                    <h3>Lỗi tải tin nhắn</h3>
+                    <p>${data.message || 'Không thể tải tin nhắn'}</p>
+                </div>
+            `;
+        }
+    } catch (error) {
+        console.error('Load inbox error:', error);
+        container.innerHTML = `
+            <div class="empty-state">
+                <div class="empty-icon">
+                    <i class="fas fa-exclamation-triangle"></i>
+                </div>
+                <h3>Lỗi kết nối</h3>
+                <p>Không thể kết nối đến server.</p>
+            </div>
+        `;
+    }
+}
+
+// Cập nhật số lượng tin nhắn
+function updateInboxCount(count = 0) {
+    const badge = document.getElementById('inbox-count');
+    if (count > 0) {
+        badge.textContent = count;
+        badge.style.display = 'flex';
+    } else {
+        badge.style.display = 'none';
+    }
+}
+
+// Hiển thị thông báo
+function showNotification(title, message, type = 'info') {
+    const notification = document.getElementById('notification');
+    const notificationTitle = document.getElementById('notification-title');
+    const notificationMessage = document.getElementById('notification-message');
+    
+    // Đặt màu sắc theo loại thông báo
+    const colors = {
+        'success': '#4dff88',
+        'error': '#ff4d4d',
+        'info': '#4dabf7'
+    };
+    
+    notification.style.borderLeftColor = colors[type] || '#4dabf7';
+    
+    notificationTitle.textContent = title;
+    notificationMessage.textContent = message;
+    
+    notification.style.display = 'block';
+    
+    // Tự động ẩn sau 5 giây
+    setTimeout(() => {
+        notification.style.display = 'none';
+    }, 5000);
+}
+
+// Đóng thông báo
+function closeNotification() {
+    document.getElementById('notification').style.display = 'none';
+}
